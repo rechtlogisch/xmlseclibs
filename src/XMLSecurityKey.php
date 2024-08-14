@@ -3,6 +3,8 @@ namespace RobRichards\XMLSecLibs;
 
 use DOMElement;
 use Exception;
+use phpseclib3\Crypt\PublicKeyLoader;
+use phpseclib3\File\X509;
 
 /**
  * xmlseclibs.php
@@ -61,6 +63,7 @@ class XMLSecurityKey
     const RSA_SHA256 = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256';
     const RSA_SHA384 = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha384';
     const RSA_SHA512 = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512';
+    const SHA256_RSA_MGF1 = 'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1';
     const HMAC_SHA1 = 'http://www.w3.org/2000/09/xmldsig#hmac-sha1';
     const AUTHTAG_LENGTH = 16;
 
@@ -257,6 +260,17 @@ class XMLSecurityKey
                 $this->cryptParams['library'] = $type;
                 $this->cryptParams['method'] = 'http://www.w3.org/2000/09/xmldsig#hmac-sha1';
                 break;
+            case (self::SHA256_RSA_MGF1):
+                $this->cryptParams['library'] = 'phpseclib';
+                $this->cryptParams['method'] = 'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1';
+                $this->cryptParams['digest'] = 'sha256';
+                if (is_array($params) && ! empty($params['type'])) {
+                    if ($params['type'] == 'public' || $params['type'] == 'private') {
+                        $this->cryptParams['type'] = $params['type'];
+                        break;
+                    }
+                }
+                throw new Exception('Certificate "type" (private/public) must be passed via parameters');
             default:
                 throw new Exception('Invalid Key Type');
         }
@@ -291,9 +305,9 @@ class XMLSecurityKey
             throw new Exception('Unknown key size for type "' . $this->type . '".');
         }
         $keysize = $this->cryptParams['keysize'];
-        
+
         $key = openssl_random_pseudo_bytes($keysize);
-        
+
         if ($this->type === self::TRIPLEDES_CBC) {
             /* Make sure that the generated key has the proper parity bits set.
              * Mcrypt doesn't care about the parity bits, but others may care.
@@ -308,7 +322,7 @@ class XMLSecurityKey
                 $key[$i] = chr($byte);
             }
         }
-        
+
         $this->key = $key;
         return $key;
     }
@@ -396,6 +410,25 @@ class XMLSecurityKey
                     throw new Exception('Unknown type');
             }
         }
+        if ($this->cryptParams['library'] == 'phpseclib') {
+            switch ($this->cryptParams['type']) {
+                case 'public':
+                    if ($isCert) {
+                        $x509 = new X509();
+                        $x509->loadX509($this->key);
+                        $this->key = $x509->getPublicKey();
+                    }
+                    $rsa = PublicKeyLoader::loadPublicKey($this->key);
+                    $this->key = $rsa;
+                    break;
+                case 'private':
+                    $rsa = PublicKeyLoader::loadPrivateKey($this->key, $this->passphrase);
+                    $this->key = $rsa;
+                    break;
+                default:
+                    throw new Exception('Unknown type');
+            }
+        }
     }
 
     /**
@@ -449,7 +482,7 @@ class XMLSecurityKey
             $data = $this->padISO10126($data, $this->cryptParams['blocksize']);
             $encrypted = openssl_encrypt($data, $this->cryptParams['cipher'], $this->key, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, $this->iv);
         }
-        
+
         if (false === $encrypted) {
             throw new Exception('Failure encrypting Data (openssl symmetric) - ' . openssl_error_string());
         }
@@ -480,7 +513,7 @@ class XMLSecurityKey
         } else {
             $decrypted = openssl_decrypt($data, $this->cryptParams['cipher'], $this->key, OPENSSL_RAW_DATA | OPENSSL_ZERO_PADDING, $this->iv);
         }
-        
+
         if (false === $decrypted) {
             throw new Exception('Failure decrypting Data (openssl symmetric) - ' . openssl_error_string());
         }
@@ -567,6 +600,31 @@ class XMLSecurityKey
     }
 
     /**
+     * Signs the given data (string) using phpSecLib
+     *
+     * @param string $data
+     * @return string
+     * @throws Exception
+     */
+    private function signPhpSecLib($data)
+    {
+        if (empty($this->cryptParams['digest'])) {
+            throw new Exception('digest algo is not set');
+        }
+        if (empty($this->key)) {
+            throw new Exception('key not set');
+        }
+        $rsa = PublicKeyLoader::loadPrivateKey($this->key);
+        $rsa->withHash($this->cryptParams['digest']);
+        $rsa->withMGFHash($this->cryptParams['digest']);
+        $signature = $rsa->sign($data);
+        if (!$signature) {
+            throw new Exception('Failure Signing Data: - ' . $this->cryptParams['digest']);
+        }
+        return $signature;
+    }
+
+    /**
      * Verifies the given data (string) belonging to the given signature using the openssl-extension
      *
      * Returns:
@@ -589,6 +647,36 @@ class XMLSecurityKey
             $algo = $this->cryptParams['digest'];
         }
         return openssl_verify($data, $signature, $this->key, $algo);
+    }
+
+    /**
+     * Verifies the given data (string) belonging to the given signature using phpseclib
+     *
+     * Returns:
+     *  1 on succesful signature verification,
+     *  0 when signature verification failed,
+     *
+     * @param string $data
+     * @param string $signature
+     * @return int
+     */
+    private function verifyPhpSecLib($data, $signature)
+    {
+        if (empty($this->cryptParams['digest'])) {
+            throw new Exception('digest algo is not set');
+        }
+        if (empty($this->key)) {
+            throw new Exception('key not set');
+        }
+        $rsa = PublicKeyLoader::loadPublicKey($this->key);
+        $rsa->withHash($this->cryptParams['digest']);
+        $rsa->withMGFHash($this->cryptParams['digest']);
+        $verified = $rsa->verify($data, $signature);
+        if ($verified) {
+            return 1;
+        } else {
+            return 0;
+        }
     }
 
     /**
@@ -644,6 +732,8 @@ class XMLSecurityKey
                 return $this->signOpenSSL($data);
             case (self::HMAC_SHA1):
                 return hash_hmac("sha1", $data, $this->key, true);
+            case 'phpseclib':
+                return $this->signPhpSecLib($data);
         }
     }
 
@@ -671,6 +761,8 @@ class XMLSecurityKey
             case (self::HMAC_SHA1):
                 $expectedSignature = hash_hmac("sha1", $data, $this->key, true);
                 return strcmp($signature, $expectedSignature) == 0;
+            case 'phpseclib':
+                return $this->verifyPhpSecLib($data, $signature);
         }
     }
 
