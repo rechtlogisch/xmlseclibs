@@ -16,7 +16,11 @@
   },
   "require": {
     "php": ">= 8.0",
+    "ext-dom": "*",
     "ext-openssl": "*",
     "phpseclib/phpseclib": "~3.0"
+  },
+  "require-dev": {
+    "roave/security-advisories": "dev-latest"
   }
 }

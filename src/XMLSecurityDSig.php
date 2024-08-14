@@ -118,6 +118,7 @@ class XMLSecurityDSig
         }
         $sigdoc = new DOMDocument();
         $sigdoc->loadXML($template);
+        $sigdoc->encoding = 'UTF-8';
         $this->sigNode = $sigdoc->documentElement;
     }
 
@@ -639,7 +640,7 @@ class XMLSecurityDSig
         if (is_array($options)) {
             $prefix = empty($options['prefix']) ? null : $options['prefix'];
             $prefix_ns = empty($options['prefix_ns']) ? null : $options['prefix_ns'];
-            $id_name = empty($options['id_name']) ? 'Id' : $options['id_name'];
+            $id_name = !isset($options['id_name']) ? 'Id' : $options['id_name'];
             $overwrite_id = !isset($options['overwrite']) ? true : (bool) $options['overwrite'];
             $force_uri = !isset($options['force_uri']) ? false : (bool) $options['force_uri'];
         }
@@ -652,7 +653,12 @@ class XMLSecurityDSig
         $refNode = $this->createNewSignNode('Reference');
         $sinfoNode->appendChild($refNode);
 
-        if (! $node instanceof DOMDocument) {
+        /* DIP convention: an id_name of '' or '#...' is used as the literal Reference URI. */
+        $literal_uri = $id_name === '' || strncmp($id_name, '#', 1) === 0;
+
+        if ($literal_uri) {
+            $refNode->setAttribute("URI", $id_name);
+        } elseif (! $node instanceof DOMDocument) {
             $uri = null;
             if (! $overwrite_id) {
                 $uri = $prefix_ns ? $node->getAttributeNS($prefix_ns, $id_name) : $node->getAttribute($id_name);
@@ -666,32 +672,34 @@ class XMLSecurityDSig
             $refNode->setAttribute("URI", '');
         }
 
-        $transNodes = $this->createNewSignNode('Transforms');
-        $refNode->appendChild($transNodes);
+        if (! $literal_uri || $id_name === '') {
+            $transNodes = $this->createNewSignNode('Transforms');
+            $refNode->appendChild($transNodes);
 
-        if (is_array($arTransforms)) {
-            foreach ($arTransforms AS $transform) {
+            if (is_array($arTransforms)) {
+                foreach ($arTransforms as $transform) {
+                    $transNode = $this->createNewSignNode('Transform');
+                    $transNodes->appendChild($transNode);
+                    if (is_array($transform) &&
+                        (!empty($transform['http://www.w3.org/TR/1999/REC-xpath-19991116'])) &&
+                        (!empty($transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['query']))) {
+                        $transNode->setAttribute('Algorithm', 'http://www.w3.org/TR/1999/REC-xpath-19991116');
+                        $XPathNode = $this->createNewSignNode('XPath', $transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['query']);
+                        $transNode->appendChild($XPathNode);
+                        if (!empty($transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['namespaces'])) {
+                            foreach ($transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['namespaces'] as $prefix => $namespace) {
+                                $XPathNode->setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:$prefix", $namespace);
+                            }
+                        }
+                    } else {
+                        $transNode->setAttribute('Algorithm', $transform);
+                    }
+                }
+            } elseif (!empty($this->canonicalMethod)) {
                 $transNode = $this->createNewSignNode('Transform');
                 $transNodes->appendChild($transNode);
-                if (is_array($transform) &&
-                    (! empty($transform['http://www.w3.org/TR/1999/REC-xpath-19991116'])) &&
-                    (! empty($transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['query']))) {
-                    $transNode->setAttribute('Algorithm', 'http://www.w3.org/TR/1999/REC-xpath-19991116');
-                    $XPathNode = $this->createNewSignNode('XPath', $transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['query']);
-                    $transNode->appendChild($XPathNode);
-                    if (! empty($transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['namespaces'])) {
-                        foreach ($transform['http://www.w3.org/TR/1999/REC-xpath-19991116']['namespaces'] AS $prefix => $namespace) {
-                            $XPathNode->setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:$prefix", $namespace);
-                        }
-                    }
-                } else {
-                    $transNode->setAttribute('Algorithm', $transform);
-                }
+                $transNode->setAttribute('Algorithm', $this->canonicalMethod);
             }
-        } elseif (! empty($this->canonicalMethod)) {
-            $transNode = $this->createNewSignNode('Transform');
-            $transNodes->appendChild($transNode);
-            $transNode->setAttribute('Algorithm', $this->canonicalMethod);
         }
 
         $canonicalData = $this->processTransforms($refNode, $node);
@@ -750,6 +758,7 @@ class XMLSecurityDSig
     public function addObject($data, $mimetype=null, $encoding=null)
     {
         $objNode = $this->createNewSignNode('Object');
+        $objNode->setAttribute('Id', 'object');
         $this->sigNode->appendChild($objNode);
         if (! empty($mimetype)) {
             $objNode->setAttribute('MimeType', $mimetype);

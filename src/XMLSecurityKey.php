@@ -65,6 +65,7 @@ class XMLSecurityKey
     const RSA_SHA512 = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha512';
     const HMAC_SHA1 = 'http://www.w3.org/2000/09/xmldsig#hmac-sha1';
     const RSA_SHA256_MGF1 = 'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1';
+    const SHA256_RSA_MGF1 = self::RSA_SHA256_MGF1;
     const AUTHTAG_LENGTH = 16;
 
     /** @var array */
@@ -261,6 +262,7 @@ class XMLSecurityKey
                 $this->cryptParams['method'] = 'http://www.w3.org/2000/09/xmldsig#hmac-sha1';
                 break;
             case (self::RSA_SHA256_MGF1):
+            case (self::SHA256_RSA_MGF1):
                 $this->cryptParams['library'] = 'phpseclib';
                 $this->cryptParams['method'] = 'http://www.w3.org/2007/05/xmldsig-more#sha256-rsa-MGF1';
                 $this->cryptParams['padding'] = RSA::SIGNATURE_PSS;
@@ -410,10 +412,8 @@ class XMLSecurityKey
                 default:
                     throw new Exception('Unknown type');
             }
-        } elseif ($this->cryptParams['library'] === 'phpseclib') {
-            if ($isCert) {
-                $this->X509Thumbprint = self::getRawThumbprint($this->key);
-            }
+        } elseif ($this->cryptParams['library'] === 'phpseclib' && $isCert) {
+            $this->X509Thumbprint = self::getRawThumbprint($this->key);
         }
     }
 
